@@ -66,18 +66,107 @@ def preprocess_stream_b(text: str) -> str:
 # Sentiment Engine  (cached with st.cache_resource)
 # ---------------------------------------------------------------------------
 
-@st.cache_resource(show_spinner="Loading sentiment model …")
-def load_sentiment_model():
-    """Load a lightweight 3-class sentiment model from Hugging Face."""
+def get_available_models():
+    """Return ordered list of (display_label, model_path) for installed local & HF models."""
+    candidates = [
+        ("TinyBERT Full 3-Class — Balanced (tinybert_yelp_full_3class)", "./tinybert_yelp_full_3class"),
+        ("Combined Multi-Domain (tinybert_yelp_new_combined)", "./tinybert_yelp_new_combined"),
+        ("Yelp 30k 3-Class (tinybert_yelp_3class)", "./tinybert_yelp_3class"),
+        ("Amazon Reviews (amazon_review_with_sentiment_saved)", "./amazon_review_with_sentiment_saved"),
+        ("Hotel Reviews (hotel_reviews_classified (2)_saved)", "./hotel_reviews_classified (2)_saved"),
+        ("Hotel Reviews ML (hotel_reviews_ml_ready_saved)", "./hotel_reviews_ml_ready_saved"),
+        ("IMDb Movies (IMDB-Dataset_saved)", "./IMDB-Dataset_saved"),
+        ("MovieLens Ratings (movies_ratings_ml_ready_saved)", "./movies_ratings_ml_ready_saved"),
+        ("Reddit Comments (reddit_comments_classified (1)_saved)", "./reddit_comments_classified (1)_saved"),
+    ]
+    available = [(lbl, path) for lbl, path in candidates if os.path.isdir(path)]
+    available.append(("Twitter-RoBERTa (Hugging Face)", "cardiffnlp/twitter-roberta-base-sentiment-latest"))
+    return available
+
+
+_ENSEMBLE_WEIGHTS = {
+    "./tinybert_yelp_full_3class": 4.0,
+    "./tinybert_yelp_3class": 2.0,
+    "./IMDB-Dataset_saved": 1.5,
+    "./reddit_comments_classified (1)_saved": 1.5,
+    "./movies_ratings_ml_ready_saved": 1.0,
+    "./tinybert_yelp_new_combined": 0.5,
+    "./amazon_review_with_sentiment_saved": 0.5,
+    "./hotel_reviews_classified (2)_saved": 0.5,
+    "./hotel_reviews_ml_ready_saved": 0.5,
+}
+
+
+class EnsembleSentimentPipeline:
+    """Combines all local fine-tuned TinyBERT models into one weighted 3-class ensemble."""
+
+    def __init__(self, pipes_and_weights):
+        self.models = pipes_and_weights
+
+    def __call__(self, texts, batch_size: int = 16):
+        is_single = isinstance(texts, str)
+        batch_texts = [texts] if is_single else list(texts)
+        n = len(batch_texts)
+        agg_list = [{"Positive": 0.0, "Neutral": 0.0, "Negative": 0.0} for _ in range(n)]
+        total_w = 0.0
+
+        for pipe, w in self.models:
+            preds = pipe(batch_texts, batch_size=batch_size) if not is_single else pipe(batch_texts)
+            for i, r in enumerate(preds):
+                scores = r if isinstance(r, list) else [r]
+                _, _, probs = _aggregate_probs(scores)
+                for k in ("Positive", "Neutral", "Negative"):
+                    agg_list[i][k] += w * probs[k]
+            total_w += w
+
+        out = []
+        for agg in agg_list:
+            out.append([
+                {"label": k, "score": agg[k] / max(total_w, 1e-9)}
+                for k in ("Positive", "Neutral", "Negative")
+            ])
+        return out
+
+
+@st.cache_resource(show_spinner="Loading combined sentiment models …")
+def load_sentiment_model(selected_model: str = None):
+    """Load the combined multi-domain TinyBERT ensemble (or a specific model if requested)."""
     from transformers import pipeline as hf_pipeline
 
-    # Primary: cardiffnlp/twitter-roberta-base-sentiment-latest  (3-class, fast)
-    # Fallback chain keeps startup resilient.
-    model_candidates = [
+    if selected_model is None or selected_model == "ensemble":
+        local_paths = [p for _, p in get_available_models() if p.startswith("./")]
+        loaded = []
+        for path in local_paths:
+            try:
+                p = hf_pipeline(
+                    "sentiment-analysis",
+                    model=path,
+                    tokenizer=path,
+                    top_k=None,
+                    truncation=True,
+                    max_length=512,
+                )
+                loaded.append((p, _ENSEMBLE_WEIGHTS.get(path, 1.0)))
+            except Exception:
+                continue
+        if loaded:
+            return EnsembleSentimentPipeline(loaded), f"Combined TinyBERT Ensemble ({len(loaded)} Models)"
+
+    model_candidates = []
+    if selected_model and selected_model != "ensemble":
+        model_candidates.append(selected_model)
+    model_candidates.extend([
+        "./tinybert_yelp_full_3class",
+        "./tinybert_yelp_3class",
+        "./tinybert_yelp_new_combined",
         "cardiffnlp/twitter-roberta-base-sentiment-latest",
         "finiteautomata/bertweet-base-sentiment-analysis",
-    ]
-    for model_name in model_candidates:
+    ])
+    # Deduplicate while preserving order
+    seen = set()
+    ordered = [m for m in model_candidates if not (m in seen or seen.add(m))]
+
+    for model_name in ordered:
         try:
             pipe = hf_pipeline(
                 "sentiment-analysis",
@@ -94,17 +183,26 @@ def load_sentiment_model():
 
 
 _LABEL_MAP = {
-    # cardiffnlp labels
+    # Standard 3-class
     "positive": "Positive",
     "neutral":  "Neutral",
     "negative": "Negative",
-    # bertweet / other possible labels
-    "pos": "Positive",
-    "neu": "Neutral",
-    "neg": "Negative",
-    "POS": "Positive",
-    "NEU": "Neutral",
-    "NEG": "Negative",
+    "Positive": "Positive",
+    "Neutral":  "Neutral",
+    "Negative": "Negative",
+    # Hotel models (+ve / -ve)
+    "+ve": "Positive",
+    "-ve": "Negative",
+    # Reddit / Sentiment140 style (0 = Negative, 4 = Positive)
+    "0": "Negative",
+    "4": "Positive",
+    # MovieLens star ratings (0.5 - 5.0)
+    "0.5": "Negative", "1.0": "Negative", "1.5": "Negative", "2.0": "Negative",
+    "2.5": "Neutral",  "3.0": "Neutral",  "3.5": "Neutral",
+    "4.0": "Positive", "4.5": "Positive", "5.0": "Positive",
+    # bertweet / generic
+    "pos": "Positive", "neu": "Neutral", "neg": "Negative",
+    "POS": "Positive", "NEU": "Neutral", "NEG": "Negative",
     "LABEL_0": "Negative",
     "LABEL_1": "Neutral",
     "LABEL_2": "Positive",
@@ -112,13 +210,24 @@ _LABEL_MAP = {
 
 
 def _normalise_label(raw_label: str) -> str:
-    return _LABEL_MAP.get(raw_label, raw_label.capitalize())
+    return _LABEL_MAP.get(str(raw_label).strip(), str(raw_label).capitalize())
 
 
 def predict_sentiment(pipe, text: str):
     """Return (label, confidence, latency_ms) for a single text."""
     label, conf, lat, _ = predict_sentiment_full(pipe, text)
     return label, conf, lat
+
+
+def _aggregate_probs(scores):
+    probs = {"Positive": 0.0, "Neutral": 0.0, "Negative": 0.0}
+    for item in scores:
+        norm = _normalise_label(item["label"])
+        if norm in probs:
+            probs[norm] += float(item["score"])
+    probs = {k: round(v, 4) for k, v in probs.items()}
+    best_label = max(probs, key=probs.get)
+    return best_label, probs[best_label], probs
 
 
 def predict_sentiment_full(pipe, text: str):
@@ -129,14 +238,8 @@ def predict_sentiment_full(pipe, text: str):
     elapsed_ms = (time.perf_counter() - start) * 1000
 
     scores = results[0] if isinstance(results[0], list) else results
-    probs = {"Positive": 0.0, "Neutral": 0.0, "Negative": 0.0}
-    for item in scores:
-        norm = _normalise_label(item["label"])
-        probs[norm] = round(float(item["score"]), 4)
-
-    best = max(scores, key=lambda x: x["score"])
-    best_label = _normalise_label(best["label"])
-    return best_label, round(float(best["score"]), 4), round(elapsed_ms, 2), probs
+    best_label, best_conf, probs = _aggregate_probs(scores)
+    return best_label, best_conf, round(elapsed_ms, 2), probs
 
 
 def predict_sentiment_batch(pipe, texts):
@@ -150,9 +253,9 @@ def predict_sentiment_batch(pipe, texts):
     labels, confs, lats = [], [], []
     for r in results:
         scores = r if isinstance(r, list) else [r]
-        best = max(scores, key=lambda x: x["score"])
-        labels.append(_normalise_label(best["label"]))
-        confs.append(round(best["score"], 4))
+        best_label, best_conf, _ = _aggregate_probs(scores)
+        labels.append(best_label)
+        confs.append(best_conf)
         lats.append(avg_lat)
     return labels, confs, lats
 
@@ -162,18 +265,19 @@ def predict_sentiment_batch(pipe, texts):
 # ---------------------------------------------------------------------------
 
 @st.cache_resource(show_spinner="Fitting topic model …")
-def fit_topic_model(_docs: tuple):
+def fit_topic_model(docs_tuple: tuple):
     """Fit BERTopic on a tuple of docs (hashable for caching)."""
     from bertopic import BERTopic
     from sklearn.feature_extraction.text import CountVectorizer
     from umap import UMAP
     from hdbscan import HDBSCAN
 
-    docs = list(_docs)
+    docs = list(docs_tuple)
+    n_docs = len(docs)
 
     umap_model = UMAP(
-        n_neighbors=5,
-        n_components=5,
+        n_neighbors=min(5, max(2, n_docs - 1)),
+        n_components=min(5, max(2, n_docs - 2)),
         min_dist=0.0,
         metric="cosine",
         random_state=42,
@@ -190,8 +294,8 @@ def fit_topic_model(_docs: tuple):
         umap_model=umap_model,
         hdbscan_model=hdbscan_model,
         vectorizer_model=vectorizer,
-        min_topic_size=3,
-        nr_topics="auto",
+        min_topic_size=min(3, max(2, n_docs // 2)),
+        nr_topics=None,
         verbose=False,
     )
     topics, probs = topic_model.fit_transform(docs)
@@ -239,11 +343,11 @@ def predict_topic_single(topic_model, text: str):
 # Full Pipeline Runner
 # ---------------------------------------------------------------------------
 
-def run_pipeline(df: pd.DataFrame):
+def run_pipeline(df: pd.DataFrame, model_path: str = None):
     """Run the full NLP pipeline on a DataFrame with a 'text' column.
     Returns enriched DataFrame.
     """
-    pipe, model_name = load_sentiment_model()
+    pipe, model_name = load_sentiment_model(model_path)
 
     # Clean and reset index
     df = df.copy().reset_index(drop=True)
@@ -271,5 +375,109 @@ def run_pipeline(df: pd.DataFrame):
     df["topic_label"] = df["topic_id"].map(topic_map).fillna("General")
     df["top_keywords"] = df["topic_id"].map(kw_map).fillna("")
 
+    # Semantic domain / category classification
+    cats, cat_confs = predict_domain_categories_batch(df["stream_b"].tolist())
+    df["category"] = cats[:n]
+    df["category_confidence"] = cat_confs[:n]
+
     return df, topic_model, model_name
+
+
+# ---------------------------------------------------------------------------
+# Semantic Domain / Category Classifier (uses all-MiniLM-L6-v2)
+# ---------------------------------------------------------------------------
+
+_DOMAIN_PROTOTYPES = {
+    "Political News": "government, elections, political parties, parliament, ministers, legislation, policy, campaign, voting, cabinet",
+    "Economic News": "business, economy, inflation, GDP, stock market, employment, banking, trade, finance, corporate earnings, pricing",
+    "Sports News": "cricket, football, Olympics, tennis, tournament, match, stadium, athlete, player, coach, championship, league, IPL",
+    "Entertainment News": "movies, film, television, celebrities, music, awards, box office, Netflix, cinema, actor, concert, series",
+    "Crime News": "criminal cases, police, arrest, murder, theft, fraud, court, investigation, law enforcement, verdict, accused",
+    "Educational News": "schools, colleges, universities, examinations, board exams, students, scholarships, education policy, curriculum",
+    "Health News": "medical discoveries, diseases, hospitals, healthcare, public health, doctors, vaccines, medicine, clinical, fitness",
+    "Science & Technology": "scientific research, space, ISRO, NASA, inventions, artificial intelligence, AI, smartphones, software, gadget, technology",
+    "Environmental News": "climate change, pollution, air quality, wildlife, conservation, floods, earthquakes, natural disasters, sustainability",
+    "International News": "global affairs, foreign diplomacy, treaties, international conflict, United Nations, foreign countries, overseas",
+    "Local News": "city events, municipal, district, town, traffic, local administration, regional civic updates, mayor, neighborhood",
+    "National News": "nationwide developments, national infrastructure, country-wide policy, railways, highways, federal announcement",
+    "Social News": "social issues, public welfare, community developments, NGOs, charity, civic rights, housing, inequality",
+    "Food & Restaurants": "food, restaurant, dining, cafe, menu, chef, meal, dish, taste, cuisine, pizza, burger, healthy food",
+    "Travel & Hospitality": "hotel, travel, flight, Airbnb, booking, room, vacation, resort, tourism, hospitality, sightseeing",
+    "Customer Support": "customer support, service, refund, delivery, order, shipping, staff, helpdesk, warranty, return",
+}
+
+
+@st.cache_resource(show_spinner=False)
+def _load_domain_embedder():
+    from sentence_transformers import SentenceTransformer
+
+    embedder = SentenceTransformer("all-MiniLM-L6-v2")
+    labels = list(_DOMAIN_PROTOTYPES.keys())
+    proto_texts = list(_DOMAIN_PROTOTYPES.values())
+    proto_embs = embedder.encode(proto_texts, normalize_embeddings=True)
+    return embedder, labels, proto_embs
+
+
+def _scores_to_category(sims: np.ndarray):
+    # Temperature-scaled softmax over cosine similarities for crisp confidence %
+    scaled = sims * 15.0
+    exp_s = np.exp(scaled - np.max(scaled))
+    probs = exp_s / exp_s.sum()
+    best_idx = int(np.argmax(probs))
+    return best_idx, round(float(probs[best_idx]), 4)
+
+
+def predict_domain_category(text: str):
+    """Return (category_label, confidence) for a single text."""
+    embedder, labels, proto_embs = _load_domain_embedder()
+    vec = embedder.encode([preprocess_stream_b(text)], normalize_embeddings=True)[0]
+    sims = np.dot(proto_embs, vec)
+    best_idx, conf = _scores_to_category(sims)
+    return labels[best_idx], conf
+
+
+def predict_domain_categories_batch(texts):
+    """Return (categories, confidences) for a list of texts."""
+    if not texts:
+        return [], []
+    embedder, labels, proto_embs = _load_domain_embedder()
+    vecs = embedder.encode([preprocess_stream_b(t) for t in texts], normalize_embeddings=True)
+    sim_matrix = np.dot(vecs, proto_embs.T)
+    cats, confs = [], []
+    for sims in sim_matrix:
+        best_idx, conf = _scores_to_category(sims)
+        cats.append(labels[best_idx])
+        confs.append(conf)
+    return cats, confs
+
+
+# ---------------------------------------------------------------------------
+# Live Google News Fetcher
+# ---------------------------------------------------------------------------
+
+def fetch_google_news(query: str, period: str = "7d", max_results: int = 25) -> pd.DataFrame:
+    """Fetch live Google News articles for a query & time period ('1d', '7d', '30d')."""
+    from gnews import GNews
+
+    google_news = GNews(language="en", period=period, max_results=max_results)
+    articles = google_news.get_news(query)
+
+    rows = []
+    for idx, art in enumerate(articles or [], start=1):
+        title = (art.get("title") or "").strip()
+        desc = (art.get("description") or "").strip()
+        # Combine title + description if description adds new text
+        full_text = f"{title}. {desc}" if desc and desc not in title else title
+        if not full_text:
+            continue
+        pub = art.get("publisher") or {}
+        source_name = pub.get("title", "Google News") if isinstance(pub, dict) else str(pub)
+        rows.append({
+            "id": idx,
+            "source": source_name,
+            "text": full_text,
+            "timestamp": art.get("published date", ""),
+        })
+
+    return pd.DataFrame(rows)
 

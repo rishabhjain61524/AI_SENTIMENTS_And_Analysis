@@ -11,4 +11,12 @@ umap-learn>=0.5.5
 hdbscan>=0.8.33
 sentence-transformers>=2.2.2
 protobuf>=3.20.0
+gnews>=0.3.7
+streamlit-shadcn-ui
+streamlit-antd-components
+streamlit-extras
+streamlit-navigation-bar
+streamlit-aggrid
+streamlit-lottie
+streamlit-plotly-events
 
