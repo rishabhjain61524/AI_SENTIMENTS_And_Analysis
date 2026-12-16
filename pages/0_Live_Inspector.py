@@ -27,28 +27,10 @@ from pipeline import (
 hero(
     eyebrow="Sentix AI",
     title="Understand every voice.",
-    lead="Dual-stream NLP inference, fine-tuned TinyBERT polarity, and unsupervised BERTopic intelligence — running locally.",
+    lead="Dual-stream NLP inference, fine-tuned TinyBERT polarity, and unsupervised BERTopic intelligence - running locally.",
 )
 
 # ── Overview KPIs (Combined Ensemble on Sample Corpus) ───────────────────────
-batch_df, _, _ = analyze_batch(load_sample_csv_bytes(), "ensemble")
-tot = len(batch_df) if batch_df is not None else 0
-pos_c = int((batch_df["sentiment"] == "Positive").sum()) if tot > 0 else 0
-neg_c = int((batch_df["sentiment"] == "Negative").sum()) if tot > 0 else 0
-avg_lat = batch_df["latency_ms"].mean() if tot > 0 else 0.0
-dom_sent = batch_df["sentiment"].value_counts().index[0] if tot > 0 else "—"
-dom_pct = (batch_df["sentiment"].value_counts(normalize=True).iloc[0] * 100) if tot > 0 else 0.0
-active_topics = batch_df["topic_id"].nunique() if tot > 0 else 0
-
-k1, k2, k3, k4 = st.columns(4)
-with k1:
-    stat("Sample Reviews", f"{tot:,}", f"{pos_c} Positive · {neg_c} Negative")
-with k2:
-    stat("Dominant Sentiment", dom_sent, f"{dom_pct:.1f}% share")
-with k3:
-    stat("Avg Latency", f"{avg_lat:.1f} ms", "Per document")
-with k4:
-    stat("Active Topics", f"{active_topics}", "BERTopic clusters")
 
 # ── Live Single-Text Inspector ───────────────────────────────────────────────
 section("Live Inspector.", "Type any review, tweet, or headline for instant polarity and theme analysis.")
@@ -101,15 +83,13 @@ res = st.session_state.get("last_analysis")
 if res is not None:
     section("Results.", "Full 3-class probability distribution and dual-stream text preparation.")
 
-    m1, m2, m3, m4 = st.columns(4)
+    m1, m2, m3 = st.columns(3)
     with m1:
         stat("Sentiment", res["label"], f"{res['confidence']:.1%} confidence")
     with m2:
         stat("Category", res["category"], f"{res['category_confidence']:.1%} match")
     with m3:
         stat("Latency", f"{res['latency_ms']:.1f} ms", "Combined ensemble")
-    with m4:
-        stat("Topic Cluster", f"#{res['topic_id']}", "BERTopic")
 
     s1, s2 = st.columns(2)
     with s1:
@@ -125,7 +105,7 @@ if res is not None:
 
     probs_df = pd.DataFrame([
         {"Sentiment": "Positive", "Probability": res["probabilities"].get("Positive", 0.0)},
-        {"Sentiment": "Neutral", "Probability": res["probabilities"].get("Neutral", 0.0)},
+        {"Sentiment": "Mixed / Neutral", "Probability": res["probabilities"].get("Mixed / Neutral", 0.0)},
         {"Sentiment": "Negative", "Probability": res["probabilities"].get("Negative", 0.0)},
     ])
 

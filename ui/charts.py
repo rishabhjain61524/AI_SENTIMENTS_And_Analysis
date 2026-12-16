@@ -8,7 +8,7 @@ APPLE_PALETTE = ["#0071e3", "#34c759", "#ff9f0a", "#ff375f", "#af52de", "#5ac8fa
 
 APPLE_SENTIMENT_COLORS = {
     "Positive": "#34c759",
-    "Neutral": "#ff9f0a",
+    "Mixed / Neutral": "#ff9f0a",
     "Negative": "#ff375f",
 }
 

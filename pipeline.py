@@ -70,6 +70,8 @@ def get_available_models():
     """Return ordered list of (display_label, model_path) for installed local & HF models."""
     candidates = [
         ("TinyBERT Full 3-Class — Balanced (tinybert_yelp_full_3class)", "./tinybert_yelp_full_3class"),
+        ("TinyBERT ABSA — Mixed Sentiment (tinybert_absa_model)", "./tinybert_absa_model"),
+        ("Conflict Detector — Mixed/Contrast (Copy of Copy of conflict_detector_antigravity)", "./Copy of Copy of conflict_detector_antigravity"),
         ("Combined Multi-Domain (tinybert_yelp_new_combined)", "./tinybert_yelp_new_combined"),
         ("Yelp 30k 3-Class (tinybert_yelp_3class)", "./tinybert_yelp_3class"),
         ("Amazon Reviews (amazon_review_with_sentiment_saved)", "./amazon_review_with_sentiment_saved"),
@@ -86,6 +88,8 @@ def get_available_models():
 
 _ENSEMBLE_WEIGHTS = {
     "./tinybert_yelp_full_3class": 4.0,
+    "./tinybert_absa_model": 2.5,
+    "./Copy of Copy of conflict_detector_antigravity": 2.0,
     "./tinybert_yelp_3class": 2.0,
     "./IMDB-Dataset_saved": 1.5,
     "./reddit_comments_classified (1)_saved": 1.5,
@@ -107,7 +111,7 @@ class EnsembleSentimentPipeline:
         is_single = isinstance(texts, str)
         batch_texts = [texts] if is_single else list(texts)
         n = len(batch_texts)
-        agg_list = [{"Positive": 0.0, "Neutral": 0.0, "Negative": 0.0} for _ in range(n)]
+        agg_list = [{"Positive": 0.0, "Mixed / Neutral": 0.0, "Negative": 0.0} for _ in range(n)]
         total_w = 0.0
 
         for pipe, w in self.models:
@@ -115,7 +119,7 @@ class EnsembleSentimentPipeline:
             for i, r in enumerate(preds):
                 scores = r if isinstance(r, list) else [r]
                 _, _, probs = _aggregate_probs(scores)
-                for k in ("Positive", "Neutral", "Negative"):
+                for k in ("Positive", "Mixed / Neutral", "Negative"):
                     agg_list[i][k] += w * probs[k]
             total_w += w
 
@@ -123,7 +127,7 @@ class EnsembleSentimentPipeline:
         for agg in agg_list:
             out.append([
                 {"label": k, "score": agg[k] / max(total_w, 1e-9)}
-                for k in ("Positive", "Neutral", "Negative")
+                for k in ("Positive", "Mixed / Neutral", "Negative")
             ])
         return out
 
@@ -185,26 +189,27 @@ def load_sentiment_model(selected_model: str = None):
 _LABEL_MAP = {
     # Standard 3-class
     "positive": "Positive",
-    "neutral":  "Neutral",
+    "neutral":  "Mixed / Neutral",
     "negative": "Negative",
     "Positive": "Positive",
-    "Neutral":  "Neutral",
+    "Neutral":  "Mixed / Neutral",
     "Negative": "Negative",
     # Hotel models (+ve / -ve)
     "+ve": "Positive",
     "-ve": "Negative",
-    # Reddit / Sentiment140 style (0 = Negative, 4 = Positive)
+    # Reddit / Sentiment140 / Conflict Detector style (0 = Negative, 1 = Mixed / Neutral, 4 = Positive)
     "0": "Negative",
+    "1": "Mixed / Neutral",
     "4": "Positive",
     # MovieLens star ratings (0.5 - 5.0)
     "0.5": "Negative", "1.0": "Negative", "1.5": "Negative", "2.0": "Negative",
-    "2.5": "Neutral",  "3.0": "Neutral",  "3.5": "Neutral",
+    "2.5": "Mixed / Neutral",  "3.0": "Mixed / Neutral",  "3.5": "Mixed / Neutral",
     "4.0": "Positive", "4.5": "Positive", "5.0": "Positive",
     # bertweet / generic
-    "pos": "Positive", "neu": "Neutral", "neg": "Negative",
-    "POS": "Positive", "NEU": "Neutral", "NEG": "Negative",
+    "pos": "Positive", "neu": "Mixed / Neutral", "neg": "Negative",
+    "POS": "Positive", "NEU": "Mixed / Neutral", "NEG": "Negative",
     "LABEL_0": "Negative",
-    "LABEL_1": "Neutral",
+    "LABEL_1": "Mixed / Neutral",
     "LABEL_2": "Positive",
 }
 
@@ -220,14 +225,24 @@ def predict_sentiment(pipe, text: str):
 
 
 def _aggregate_probs(scores):
-    probs = {"Positive": 0.0, "Neutral": 0.0, "Negative": 0.0}
+    probs = {"Positive": 0.0, "Mixed / Neutral": 0.0, "Negative": 0.0}
     for item in scores:
         norm = _normalise_label(item["label"])
         if norm in probs:
             probs[norm] += float(item["score"])
     probs = {k: round(v, 4) for k, v in probs.items()}
+
     best_label = max(probs, key=probs.get)
-    return best_label, probs[best_label], probs
+    best_conf = probs[best_label]
+
+    # Mixed / Conflict polarity rule: if both Positive and Negative are strongly
+    # present (>= 25% each) or top polarity confidence is below 48%, classify as Mixed / Neutral.
+    pos_p, neg_p, mix_p = probs["Positive"], probs["Negative"], probs["Mixed / Neutral"]
+    if (pos_p >= 0.25 and neg_p >= 0.25) or best_conf < 0.48:
+        best_label = "Mixed / Neutral"
+        best_conf = round(max(mix_p, min(0.95, pos_p + neg_p - abs(pos_p - neg_p) + mix_p)), 4)
+
+    return best_label, best_conf, probs
 
 
 def predict_sentiment_full(pipe, text: str):
@@ -403,7 +418,7 @@ _DOMAIN_PROTOTYPES = {
     "Social News": "social issues, public welfare, community developments, NGOs, charity, civic rights, housing, inequality",
     "Food & Restaurants": "food, restaurant, dining, cafe, menu, chef, meal, dish, taste, cuisine, pizza, burger, healthy food",
     "Travel & Hospitality": "hotel, travel, flight, Airbnb, booking, room, vacation, resort, tourism, hospitality, sightseeing",
-    "Customer Support": "customer support, service, refund, delivery, order, shipping, staff, helpdesk, warranty, return",
+    "Product Review": "customer support, service, refund, delivery, order, shipping, staff, helpdesk, warranty, return",
 }
 
 

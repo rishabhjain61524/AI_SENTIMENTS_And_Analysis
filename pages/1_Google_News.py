@@ -50,7 +50,7 @@ if news_res is not None:
     ndf = news_res["df"]
     n_tot = len(ndf)
     n_pos = int((ndf["sentiment"] == "Positive").sum())
-    n_neu = int((ndf["sentiment"] == "Neutral").sum())
+    n_neu = int((ndf["sentiment"] == "Mixed / Neutral").sum())
     n_neg = int((ndf["sentiment"] == "Negative").sum())
     dom_cat = ndf["category"].value_counts().index[0] if "category" in ndf.columns and n_tot > 0 else "General"
     dom_cat_conf = ndf.loc[ndf["category"] == dom_cat, "category_confidence"].mean() if "category" in ndf.columns and n_tot > 0 else 0.0
@@ -63,7 +63,7 @@ if news_res is not None:
     with nk2:
         stat("Category", dom_cat, f"{dom_cat_conf:.1%} match")
     with nk3:
-        stat("Pos / Neg", f"{n_pos} / {n_neg}", f"{n_neu} Neutral")
+        stat("Pos / Neg", f"{n_pos} / {n_neg}", f"{n_neu} Mixed / Neutral")
     with nk4:
         stat("Avg Latency", f"{ndf['latency_ms'].mean():.1f} ms", "Per article")
 
@@ -80,7 +80,7 @@ if news_res is not None:
             height=320,
             annotations=[dict(text=f"<b>{n_tot}</b><br>Articles", x=0.5, y=0.5, font_size=15, font_color="#1d1d1f", showarrow=False)],
         )
-        render_chart(fig_n_donut, title="Sentiment Distribution", caption="Share of Positive, Neutral, and Negative articles.")
+        render_chart(fig_n_donut, title="Sentiment Distribution", caption="Share of Positive, Mixed / Neutral, and Negative articles.")
 
     with c2:
         n_cross = ndf.groupby(["topic_label", "sentiment"]).size().reset_index(name="count")
