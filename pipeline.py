@@ -287,38 +287,49 @@ def fit_topic_model(docs_tuple: tuple):
     from umap import UMAP
     from hdbscan import HDBSCAN
 
-    docs = list(docs_tuple)
+    docs = [str(d) for d in docs_tuple]
     n_docs = len(docs)
+    n_unique = len({d.strip().lower() for d in docs if d.strip()})
 
-    umap_model = UMAP(
-        n_neighbors=min(5, max(2, n_docs - 1)),
-        n_components=min(5, max(2, n_docs - 2)),
-        min_dist=0.0,
-        metric="cosine",
-        random_state=42,
-    )
-    hdbscan_model = HDBSCAN(
-        min_cluster_size=3,
-        min_samples=1,
-        metric="euclidean",
-        prediction_data=True,
-    )
-    vectorizer = CountVectorizer(stop_words="english", ngram_range=(1, 2))
+    # UMAP spectral/simplicial embedding requires enough unique documents
+    if n_docs < 6 or n_unique < 6:
+        return None, [0] * n_docs, None
 
-    topic_model = BERTopic(
-        umap_model=umap_model,
-        hdbscan_model=hdbscan_model,
-        vectorizer_model=vectorizer,
-        min_topic_size=min(3, max(2, n_docs // 2)),
-        nr_topics=None,
-        verbose=False,
-    )
-    topics, probs = topic_model.fit_transform(docs)
-    return topic_model, topics, probs
+    try:
+        umap_model = UMAP(
+            n_neighbors=min(5, max(2, n_unique - 2)),
+            n_components=min(5, max(2, min(n_docs, n_unique) - 2)),
+            min_dist=0.0,
+            metric="cosine",
+            random_state=42,
+        )
+        hdbscan_model = HDBSCAN(
+            min_cluster_size=min(3, max(2, n_docs // 3)),
+            min_samples=1,
+            metric="euclidean",
+            prediction_data=True,
+        )
+        vectorizer = CountVectorizer(stop_words="english", ngram_range=(1, 2))
+
+        topic_model = BERTopic(
+            umap_model=umap_model,
+            hdbscan_model=hdbscan_model,
+            vectorizer_model=vectorizer,
+            min_topic_size=min(3, max(2, n_docs // 2)),
+            nr_topics=None,
+            verbose=False,
+        )
+        topics, probs = topic_model.fit_transform(docs)
+        return topic_model, topics, probs
+    except Exception:
+        # Fallback cleanly when UMAP/HDBSCAN fails on sparse or near-duplicate inputs
+        return None, [0] * n_docs, None
 
 
 def get_topic_info(topic_model):
     """Return a tidy DataFrame of topic id, label, and top keywords."""
+    if topic_model is None:
+        return pd.DataFrame([{"topic_id": 0, "topic_label": "0_general_news", "top_keywords": ""}])
     info = topic_model.get_topic_info()
     rows = []
     for _, row in info.iterrows():
@@ -384,11 +395,19 @@ def run_pipeline(df: pd.DataFrame, model_path: str = None):
     topic_model, topics, probs = fit_topic_model(docs_tuple)
     df["topic_id"] = list(topics)[:n]
 
-    topic_info = get_topic_info(topic_model)
-    topic_map = dict(zip(topic_info["topic_id"], topic_info["topic_label"]))
-    kw_map = dict(zip(topic_info["topic_id"], topic_info["top_keywords"]))
-    df["topic_label"] = df["topic_id"].map(topic_map).fillna("General")
-    df["top_keywords"] = df["topic_id"].map(kw_map).fillna("")
+    if topic_model is None:
+        from collections import Counter
+        tokens = [w for s in df["stream_a"].tolist() for w in str(s).split() if len(w) > 2]
+        top_words = [w for w, _ in Counter(tokens).most_common(4)]
+        fallback_label = "0_" + "_".join(top_words) if top_words else "0_general_topic"
+        df["topic_label"] = fallback_label
+        df["top_keywords"] = ", ".join(top_words)
+    else:
+        topic_info = get_topic_info(topic_model)
+        topic_map = dict(zip(topic_info["topic_id"], topic_info["topic_label"]))
+        kw_map = dict(zip(topic_info["topic_id"], topic_info["top_keywords"]))
+        df["topic_label"] = df["topic_id"].map(topic_map).fillna("General")
+        df["top_keywords"] = df["topic_id"].map(kw_map).fillna("")
 
     # Semantic domain / category classification
     cats, cat_confs = predict_domain_categories_batch(df["stream_b"].tolist())
@@ -472,6 +491,7 @@ def predict_domain_categories_batch(texts):
 
 def fetch_google_news(query: str, period: str = "7d", max_results: int = 25) -> pd.DataFrame:
     """Fetch live Google News articles for a query & time period ('1d', '7d', '30d')."""
+    # pyrefly: ignore[missing-import]
     from gnews import GNews
 
     google_news = GNews(language="en", period=period, max_results=max_results)

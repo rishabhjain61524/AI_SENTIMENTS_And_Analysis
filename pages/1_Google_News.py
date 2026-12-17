@@ -75,10 +75,10 @@ if news_res is not None:
             n_sent_counts, names="Sentiment", values="Count",
             color="Sentiment", color_discrete_map=APPLE_SENTIMENT_COLORS, hole=0.60,
         )
-        fig_n_donut.update_traces(textinfo="percent", textposition="inside", marker=dict(line=dict(color="#ffffff", width=3)))
+        fig_n_donut.update_traces(textinfo="percent", textposition="inside", marker=dict(line=dict(color="rgba(0,0,0,0)", width=2)))
         fig_n_donut.update_layout(
             height=320,
-            annotations=[dict(text=f"<b>{n_tot}</b><br>Articles", x=0.5, y=0.5, font_size=15, font_color="#1d1d1f", showarrow=False)],
+            annotations=[dict(text=f"<b>{n_tot}</b><br>Articles", x=0.5, y=0.5, font_size=15, font_color="#0071e3", showarrow=False)],
         )
         render_chart(fig_n_donut, title="Sentiment Distribution", caption="Share of Positive, Mixed / Neutral, and Negative articles.")
 

@@ -117,12 +117,12 @@ if res is not None:
         )
         fig_donut.update_traces(
             textinfo="percent", textposition="inside",
-            marker=dict(line=dict(color="#ffffff", width=3)),
+            marker=dict(line=dict(color="rgba(0,0,0,0)", width=2)),
             hovertemplate="%{label}: %{percent}<extra></extra>",
         )
         fig_donut.update_layout(
             height=310,
-            annotations=[dict(text=f"<b>{res['label']}</b><br>{res['confidence']:.1%}", x=0.5, y=0.5, font_size=15, font_color="#1d1d1f", showarrow=False)],
+            annotations=[dict(text=f"<b>{res['label']}</b><br>{res['confidence']:.1%}", x=0.5, y=0.5, font_size=15, font_color="#0071e3", showarrow=False)],
         )
         render_chart(fig_donut, title="Probability Distribution", caption="Full 3-class Softmax output.")
 
@@ -135,6 +135,7 @@ if res is not None:
         max_p = probs_df["Probability"].max()
         fig_bar.update_traces(
             textposition="outside", cliponaxis=False,
+            textfont=dict(color="#98989d"),
             marker_line_width=0,
             hovertemplate="%{x}: %{y:.1%}<extra></extra>",
         )
